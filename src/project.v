@@ -111,7 +111,10 @@ module tt_um_mealycpp_geb (
 
   // Byte of the CFG for the job: {D, MODE, FIRST, LAST, COUNT lo, COUNT hi}
   // The engine applies the template only with its CHAIN bit set; MERGE and PATH need it too.
-  wire [7:0] e_mode = plain ? {7'd0, m_dual} : {5'd0, m_merge | m_path, m_chain | m_merge | m_path, m_dual};
+  // Tree jobs also carry the pad-bit lane, from RATE: 136 -> 0, 144 -> 1 (SHA3-224), 168 -> 2.
+  wire [1:0]  e_pl    = (p_rate == 8'd144) ? 2'd1 : (p_rate == 8'd168) ? 2'd2 : 2'd0;
+  wire [7:0] e_mode = plain ? {7'd0, m_dual} :
+                      {3'd0, e_pl, m_merge | m_path, m_chain | m_merge | m_path, m_dual};
   wire [15:0] e_count = (plain | m_path) ? 16'd1 : p_count;
   reg [7:0] cfg_byte;
   always @(*) begin

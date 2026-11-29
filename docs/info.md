@@ -38,6 +38,13 @@ data. All storage is flip-flops; there are no memories, no latches and no clock 
 | 4 (0x10) | PATH | Climbs an authentication path: the node stays on chip, the host streams only the siblings, one level per GO. |
 | 0 (0x01) | DUAL | Split the register into two Keccak-p[800] states (core 0 and core 1), each with its own 16-byte seed and address. |
 
+The tree jobs (CHAIN, MERGE, PATH) run for every single-state family whose tree message fits one
+block. RATE tells the chip where to place the final pad bit: 136 for SHA3-256, SHAKE256 and
+TurboSHAKE256; 144 for SHA3-224, whose 28-byte nodes travel in 32-byte fields with bytes 28..31
+zero; 168 for SHAKE128 and TurboSHAKE128. SHA3-384 and SHA3-512 trees, and SLH-DSA F and H in the
+FIPS 205 byte order, are computed with HASH jobs: the host builds each message and the chip
+computes every hash.
+
 Functions verified on this design, with the parameter bytes that select them:
 
 | Function | D | MODE | FIRST, LAST | RATE |
@@ -49,6 +56,9 @@ Functions verified on this design, with the parameter bytes that select them:
 | Two MiniSHAKE128 Merkle parents (32-byte outputs) | 0x02 | DUAL + MERGE | 10, 21 | 68 |
 | Two MiniSHAKE128 authentication paths (16-byte nodes) | 0x02 | DUAL + PATH | 10, 21 | 68 |
 | TurboSHAKE256 chain (32-byte values) | 0x1F | CHAIN | 12, 23 | 136 |
+| SHAKE256 / SHA3-256 chain, merge, path | 0x1F / 0x06 | CHAIN / MERGE / PATH | 0, 23 | 136 |
+| SHAKE128 / TurboSHAKE128 chain, merge, path | 0x1F / host's D | CHAIN / MERGE / PATH | 0 or 12, 23 | 168 |
+| SHA3-224 chain, merge, path (28-byte nodes) | 0x06 | CHAIN / MERGE / PATH | 0, 23 | 144 |
 
 cSHAKE, KMAC, TupleHash, ParallelHash, KangarooTwelve and SLH-DSA (FIPS 205, SHAKE parameter
 sets) run on the HASH sponge: the host prepares their encodings and the chip computes every
@@ -127,17 +137,23 @@ READ byte; PARAM and seed/address writes are not included. A real host adds its 
 
 ### Implementation
 
-SKY130, 5x4 tiles, 78,924 cells after place and route (LibreLane 3.0.14). Setup and hold slack
-are positive at all nine corners (nom/min/max x tt/ss/ff) at 50 MHz: worst setup slack +0.43 ns
-(max_ss_100C_1v60), worst hold slack +0.107 ns. DRC, LVS and antenna checks are clean.
+SKY130, 5x4 tiles, 78,716 cells after place and route (LibreLane 3.0.14). Setup and hold slack
+are positive at all nine corners (nom/min/max x tt/ss/ff) at 50 MHz: worst setup slack +0.057 ns
+(max_ss_100C_1v60), worst hold slack +0.079 ns. DRC, LVS and antenna checks are clean, and the Tiny
+Tapeout precheck passes.
 
 ### Verification summary
 
 - RTL: the 45 self-checking cases of `test/test.py` (above table plus message lengths around each
-  rate) match hashlib (FIPS 202), an RFC 9861 TurboSHAKE reference and a MiniSHAKE reference.
+  rate), the 25 cases of `test/test_families.py` (CHAIN, MERGE and PATH on SHAKE256, SHA3-256 and
+  TurboSHAKE256 with other D bytes, MiniSHAKE with other D bytes) and the 20 cases of
+  `test/test_general.py` (CHAIN, MERGE and PATH on SHAKE128, TurboSHAKE128 and SHA3-224) match
+  hashlib (FIPS 202), an RFC 9861 TurboSHAKE reference and a MiniSHAKE reference.
 - Gate level: the same 45 cases and 22 NIST ACVP vectors pass on the routed netlist; yosys proves
   the routed netlist equivalent to the RTL (3,730 of 3,730 points).
-- NIST ACVP vectors, run against the RTL (Verilator) through the same pin protocol, all matching:
+- NIST ACVP vectors, run through the same pin protocol against the RTL of the previous build
+  (commit 5b7c84a), all matching. This build differs from it only in the tree-job template (pad-bit
+  lane from RATE, SHA3-224 node mask), which HASH jobs do not use:
 
 | Family | Vectors |
 |---|---|

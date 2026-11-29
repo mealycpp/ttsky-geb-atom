@@ -31,6 +31,7 @@ module atom_core_ss (
     input  wire        sel,
     input  wire        inc,
     input  wire [7:0]  dom,
+    input  wire [1:0]  pl,      // pad-bit lane: 0 -> lane 16 (rate 136), 1 -> lane 17 (144), 2 -> lane 20 (168)
     input  wire [63:0] rc,      // {rc_lo, rc_lo} in DUAL
     output wire [7:0]  dout,
     output reg         rdone,
@@ -406,8 +407,16 @@ module atom_core_ss (
       for (k = 0; k < 4; k = k + 1) ilv[64*k +: 64] = {f1[32*k +: 32], f0[32*k +: 32]};
     end
   endfunction
-  wire [63:0]   tail  = dual ? {8'h80, 16'h0, dom, 8'h80, 16'h0, dom} : {8'h80, 24'h0, 24'h0, dom};
-  wire [1599:0] tpl   = {512'h0, tail, ilv(a0, a1), ilv(s0, s1), 512'h0};
+  // Tree-job template. Single state: the final pad bit 0x80 goes to the last byte of the rate
+  // (lane 16 for rate 136, lane 17 for 144, lane 20 for 168); DUAL is always rate 68.
+  // Rate 144 (SHA3-224) also keeps nodes at 28 bytes: bytes 28..31 of both node fields are cleared
+  // on every restart.
+  wire [7:0]    p80_16 = (pl == 2'd0) ? 8'h80 : 8'h00;
+  wire          m224  = (pl == 2'd1) & ~dual;
+  wire [63:0]   tail  = dual ? {8'h80, 16'h0, dom, 8'h80, 16'h0, dom} : {p80_16, 24'h0, 24'h0, dom};
+  wire [63:0]   pad17 = (~dual & (pl == 2'd1)) ? 64'h8000000000000000 : 64'h0;
+  wire [63:0]   pad20 = (~dual & (pl == 2'd2)) ? 64'h8000000000000000 : 64'h0;
+  wire [1599:0] tpl   = {256'h0, pad20, 128'h0, pad17, tail, ilv(a0, a1), ilv(s0, s1), 512'h0};
   wire [1599:0] ringv = {st[7:0] ^ din, st[1599:8]};
 
   always @(posedge clk) begin
@@ -507,7 +516,8 @@ module atom_core_ss (
   end
   always @(posedge clk) begin
       if (clr) st[64*3 +: 64] <= 64'h0;
-      else if (ring) st[64*3 +: 64] <= ringv[64*3 +: 64];
+      else if (ring | (rs & m224))   // m224: SHA3-224 28-byte node
+        st[64*3 +: 64] <= ring ? ringv[64*3 +: 64] : {32'h0, st[64*3 +: 32]};
       else if (q_cp[3]) st[64*3 +: 64] <= shin(ln[3], H[3], q_dr[3]);
       else if (q_t[3])  st[64*3 +: 64] <= shin(ln[3], HT[3], q_dr[3]);
       else if (q_r1[3]) st[64*3 +: 64] <= shin(ln[3], H[3], q_dr[3]);
@@ -551,7 +561,8 @@ module atom_core_ss (
   always @(posedge clk) begin
       if (clr) st[64*7 +: 64] <= 64'h0;
       else if (ring) st[64*7 +: 64] <= ringv[64*7 +: 64];
-      else if (rs & ~merge) st[64*7 +: 64] <= 64'h0;
+      else if (rs & (~merge | m224))   // m224: SHA3-224 28-byte right child
+        st[64*7 +: 64] <= ~merge ? 64'h0 : {32'h0, st[64*7 +: 32]};
       else if (q_cp[7]) st[64*7 +: 64] <= shin(ln[7], H[7], q_dr[7]);
       else if (q_t[7])  st[64*7 +: 64] <= shin(ln[7], HT[7], q_dr[7]);
       else if (q_r1[7]) st[64*7 +: 64] <= shin(ln[7], H[7], q_dr[7]);
@@ -853,7 +864,7 @@ module geb_engine (
       .clk(clk), .rst(~rst_n), .din(din_r), .dual(cfg_dual), .go(go), .first(newp), .rs(rs), .merge(cfg_merge),
       .ring(idle & (cmd_r == CMD_RING)), .clr(idle & (cmd_r == CMD_CLR)),
       .shs(idle & (cmd_r == CMD_WR_S)), .sha(idle & (cmd_r == CMD_WR_A)), .sel(sel_r),
-      .inc(rs & ~cfg_merge), .dom(cfg_dom), .rc(rc), .dout(dout), .rdone(rdone), .cbusy(cbusy));
+      .inc(rs & ~cfg_merge), .dom(cfg_dom), .pl(cfg[12:11]), .rc(rc), .dout(dout), .rdone(rdone), .cbusy(cbusy));
 
   reg busy_p, done_p;
   always @(posedge clk) begin
@@ -863,5 +874,5 @@ module geb_engine (
   assign uo_out  = dout & {8{~busy_p}};
   assign uio_out = {busy_p, done_p, 6'b000000};
   assign uio_oe  = 8'hC0;
-  wire _unused = &{ena, uio_in[7:4], cfg[15:11], cfg[23:21], cfg[31:29], cbusy, 1'b0};
+  wire _unused = &{ena, uio_in[7:4], cfg[15:13], cfg[23:21], cfg[31:29], cbusy, 1'b0};
 endmodule
