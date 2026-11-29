@@ -1,14 +1,14 @@
 # Tiny Tapeout project information
 project:
-  title:        "GEB: MiniSHAKE128 hash core"      # Project title
+  title:        "GEB-ATOM: run-time splittable Keccak core"      # Project title
   author:       "Prof. Mohamed El-Hadedy, RSCL, Cal Poly Pomona"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "MiniSHAKE128 (Keccak-p[800], 12 rounds) with zero-idle hash chains and Merkle merges"      # One line description of what your project does
+  description:  "One Keccak-p[1600] or two Keccak-p[800] states per job: SHAKE, TurboSHAKE and 2x MiniSHAKE chains and Merkle merges"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 167x108 uM.
-  tiles: "4x2"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2 or 8x2
+  tiles: "5x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2 or 8x2
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
   top_module:  "tt_um_mealycpp_geb"
@@ -18,7 +18,7 @@ project:
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "project.v"
-    - "geb_round.v"
+    - "engine.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
@@ -47,7 +47,7 @@ pinout:
   uio[0]: "CMD[0] (in)"
   uio[1]: "CMD[1] (in)"
   uio[2]: "CMD[2] (in)"
-  uio[3]: "WIDE (in): 32-byte read"
+  uio[3]: "SEL (in): core select for WR_S/WR_A"
   uio[4]: ""
   uio[5]: ""
   uio[6]: "DONE (out)"

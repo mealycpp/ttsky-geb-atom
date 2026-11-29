@@ -1,0 +1,7 @@
+SIM ?= icarus
+TOPLEVEL_LANG ?= verilog
+VERILOG_SOURCES = $(PWD)/../src/engine.v $(PWD)/sky130_dfxtp_rtl_model.v
+TOPLEVEL = geb_engine
+COCOTB_TEST_MODULES = test_eng
+SIM_BUILD = sim_build_eng
+include $(shell cocotb-config --makefiles)/Makefile.sim
