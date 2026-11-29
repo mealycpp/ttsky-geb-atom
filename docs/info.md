@@ -147,8 +147,10 @@ Tapeout precheck passes.
 - RTL: the 45 self-checking cases of `test/test.py` (above table plus message lengths around each
   rate), the 25 cases of `test/test_families.py` (CHAIN, MERGE and PATH on SHAKE256, SHA3-256 and
   TurboSHAKE256 with other D bytes, MiniSHAKE with other D bytes) and the 20 cases of
-  `test/test_general.py` (CHAIN, MERGE and PATH on SHAKE128, TurboSHAKE128 and SHA3-224) match
-  hashlib (FIPS 202), an RFC 9861 TurboSHAKE reference and a MiniSHAKE reference.
+  `test/test_general.py` (CHAIN, MERGE and PATH on SHAKE128, TurboSHAKE128 and SHA3-224) and the 4
+  cases of `test/test_extra.py` (TurboSHAKE128 PATH with two D bytes, MERGE after PATH) match
+  hashlib (FIPS 202), an RFC 9861 TurboSHAKE reference and a MiniSHAKE reference. The same four
+  test files run on the gate-level netlist.
 - Gate level: the same 45 cases and 22 NIST ACVP vectors pass on the routed netlist; yosys proves
   the routed netlist equivalent to the RTL (3,730 of 3,730 points).
 - NIST ACVP vectors, run through the same pin protocol against the RTL of the previous build
