@@ -9,111 +9,178 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-GEB is a hardware core for MiniSHAKE128, the extendable-output function that the Keccak team
-defined over the Keccak-p[800] permutation with 12 rounds (IACR ePrint 2026/2363). The state is
-25 lanes of 32 bits. The rate is 68 bytes and the capacity is 256 bits, so any message of up to
-67 bytes is hashed with a single permutation.
+GEB-ATOM is a Keccak engine with an on-chip microsequencer. One 1600-bit state register serves
+either one Keccak-p[1600] state or, split at run time, two independent Keccak-p[800] states. The
+split is chosen per job, so the same register can run SHA-3 on one job and two MiniSHAKE128
+chains on the next.
 
-The core executes one round per clock cycle, so a permutation takes 12 cycles. Besides plain
-single-block hashing it has two fast paths for short-message workloads such as hash-based
-signatures, hash chains and Merkle trees:
+The datapath is slice-serial: the state is held as 25 lane shift registers and the round logic
+works on 8 slices per clock at the register heads (one state: slices 0-7 of every 64-bit lane;
+two states: slices 0-3 of each 32-bit half). Theta, chi and iota are slice-local, rho is a
+per-lane pre-rotation and pi is a lane-to-lane serial transfer, so the cross-lane wiring is
+25 x 8 bits. A round takes 38 cycles for one state and 34 cycles for the two split states, plus
+8 cycles per permutation. The first and last round index are parameters, so the same engine runs
+the 24-round Keccak-f[1600], the 12-round Keccak-p[1600] of TurboSHAKE and the 12-round
+Keccak-p[800] of MiniSHAKE.
 
-- **CHAIN** computes `x <- H(x | 0^16 | seed | address)` repeatedly. The 16-byte digest lands in
-  the state bytes where the next step reads `x`, so `n` steps take exactly `12 n` cycles with no
-  idle cycle in between. Address byte 15 is a step counter that the core increments once per step.
-- **MERGE** computes `H(left | right | seed | address)` for one tree node.
+The microsequencer turns a short byte-level host protocol into the engine's internal command
+stream: absorbing, padding, block permutations at the rate boundary, squeezing, and the
+CHAIN, MERGE and PATH jobs all run inside the chip. The host sends the parameters once, then only
+data. All storage is flip-flops; there are no memories, no latches and no clock gating.
 
-The 64 message bytes of a block are four 16-byte fields. The last four bytes of the block
-(the domain byte and the padding) come from a register, so padding and domain separation stay
-under software control.
+### Modes
 
-| Block bytes | Field | Loaded by |
+| MODE bit | Name | Job |
 |---|---|---|
-| 0-15 | `x` / left / digest | `WR_X` |
-| 16-31 | right (zeroed by the core in CHAIN mode) | `WR_R` |
-| 32-47 | seed | `WR_S` |
-| 48-63 | address (byte 63 is the step counter) | `WR_A` |
-| 64-67 | tail: domain byte D, 0, 0, 0x80 by default | `WR_CFG` |
+| 3 (0x08) | HASH | Sponge on the single 1600-bit state: DATA absorbs (permutation every RATE bytes), FINAL pads with D and 0x80, READ squeezes (permutation every RATE bytes). Messages and outputs of any length. |
+| 1 (0x02) | CHAIN | COUNT hash-chain steps `x <- H(x | 0 | seed | address)` without host traffic between steps; address byte 15 is a step counter incremented by the chip. |
+| 2 (0x04) | MERGE | One Merkle parent `H(left | right | seed | address)`. |
+| 4 (0x10) | PATH | Climbs an authentication path: the node stays on chip, the host streams only the siblings, one level per GO. |
+| 0 (0x01) | DUAL | Split the register into two Keccak-p[800] states (core 0 and core 1), each with its own 16-byte seed and address. |
 
-All storage is flip-flops: an 800-bit state register, two 16-byte hold registers and about 90
-control and configuration bits. There are no memories, no latches and no clock gating. The round
-constants are plain logic equations.
+Functions verified on this design, with the parameter bytes that select them:
+
+| Function | D | MODE | FIRST, LAST | RATE |
+|---|---|---|---|---|
+| SHA3-224 / 256 / 384 / 512 | 0x06 | HASH | 0, 23 | 144 / 136 / 104 / 72 |
+| SHAKE128 / SHAKE256 | 0x1F | HASH | 0, 23 | 168 / 136 |
+| TurboSHAKE128 / TurboSHAKE256 (RFC 9861) | host's D | HASH | 12, 23 | 168 / 136 |
+| Two MiniSHAKE128 chains (16-byte values) | 0x1F | DUAL + CHAIN | 10, 21 | 68 |
+| Two MiniSHAKE128 Merkle parents (32-byte outputs) | 0x02 | DUAL + MERGE | 10, 21 | 68 |
+| Two MiniSHAKE128 authentication paths (16-byte nodes) | 0x02 | DUAL + PATH | 10, 21 | 68 |
+| TurboSHAKE256 chain (32-byte values) | 0x1F | CHAIN | 12, 23 | 136 |
+
+cSHAKE, KMAC, TupleHash, ParallelHash, KangarooTwelve and SLH-DSA (FIPS 205, SHAKE parameter
+sets) run on the HASH sponge: the host prepares their encodings and the chip computes every
+Keccak call (see the verification summary below).
+
+In DUAL mode the 200-byte state is in image order: bytes 8k..8k+3 belong to core 0 and bytes
+8k+4..8k+7 to core 1. DATA input and READ output of DUAL jobs use the same order (four bytes of
+core 0, four bytes of core 1, and so on). In the single-state TurboSHAKE256 chain the message is
+`x | 0^32 | seed | address`, where the 32-byte seed and address are the two 16-byte core registers
+interleaved in the same 4-byte order.
 
 ### Pins
 
 | Pin | Direction | Function |
 |---|---|---|
-| `ui_in[7:0]` | in | `DIN`, data byte |
-| `uo_out[7:0]` | out | `DOUT`, state byte 0; forced to 0 while `BUSY` |
-| `uio[2:0]` | in | `CMD` |
-| `uio[3]` | in | `WIDE`: with `RD`, read 32 bytes instead of 16 |
-| `uio[6]` | out | `DONE` |
-| `uio[7]` | out | `BUSY` |
+| `ui_in[7:0]` | in | DIN: data or parameter byte |
+| `uio[2:0]` | in | CMD |
+| `uio[3]` | in | SEL: core select for WR_S and WR_A; right-child flag for PATH GO |
+| `uio[4]` | in | TOGGLE: the host flips it to issue the command on CMD/DIN/SEL |
+| `uio[5]` | in | unused |
+| `uio[6]` | out | ACK: the TOGGLE level of the last accepted DATA byte or finished command |
+| `uio[7]` | out | BUSY: the microsequencer or the engine is working, or DATA is queued |
+| `uo_out[7:0]` | out | after READ: the byte read; otherwise: number of DATA bytes consumed, mod 256 |
 
-| `CMD` | Name | Effect, once per clock cycle while held |
+The handshake is asynchronous: TOGGLE passes through a two-stage synchronizer and CMD, DIN and
+SEL are sampled after it, so the host may run at any speed relative to the project clock as long
+as it holds the pins steady until the command is taken (ACK for non-DATA commands, 2 clocks for
+DATA).
+
+### Commands
+
+| CMD | Name | Effect |
 |---|---|---|
-| 0 | `NOP` | nothing |
-| 1 | `WR_X` | shift `DIN` into block bytes 0-15 |
-| 2 | `WR_R` | shift `DIN` into block bytes 16-31 |
-| 3 | `WR_S` | shift `DIN` into the seed register |
-| 4 | `WR_A` | shift `DIN` into the address register |
-| 5 | `WR_CFG` | shift `DIN` into the 7-byte configuration register |
-| 6 | `RD` | rotate the digest by one byte; `DOUT` shows the next byte |
-| 7 | `START` | start a run (hold for one cycle) |
+| 1 | DATA | Absorb one byte. HASH: permutation every RATE bytes. PATH: one sibling byte. |
+| 2 | PARAM | Shift in one parameter byte. Eight bytes in this order: D, MODE, FIRST, LAST, RATE, N, COUNT low, COUNT high. |
+| 3 | WR_S | Shift one byte into the 16-byte seed register of core SEL. |
+| 4 | WR_A | Shift one byte into the 16-byte address register of core SEL. |
+| 5 | FINAL | HASH: pad (D, then 0x80 in the last rate byte) and run the last permutation. |
+| 6 | GO | CHAIN / MERGE: run the job on the absorbed input. PATH: start one level (SEL = 1 if the kept node is the right child); the next 32 DATA bytes are the sibling. |
+| 7 | READ | Return the next output byte on `uo_out`. HASH: permutation every RATE bytes. |
 
-Every pin is registered once. A field is complete after 16 cycles of its write command, first
-byte first. Commands are ignored while `BUSY`, so a run needs no pin activity.
+N is not used by the chip (a host can keep its output length there). After reset the parameters
+are D = 0x1F, MODE = HASH, FIRST = 12, LAST = 23, RATE = 136, COUNT = 1, which is TurboSHAKE256.
+The first DATA byte after a finished job or after a PARAM byte starts a new input (the state is
+cleared), so parameters are sent between messages, never inside one.
 
-`WR_CFG` takes 7 bytes in this order: `T0` (block byte 64, the domain byte D), `T1`, `T2`,
-`T3` (block byte 67, normally 0x80), `MODE`, `COUNT` low, `COUNT` high. `MODE` bit 0 selects
-MERGE, and bit 1 (`CONT`) starts a run without reloading the block, which permutes the current
-state again and yields the next squeeze block. After reset the configuration is D = 0x1F,
-CHAIN mode, `COUNT` = 1. `COUNT` = 0 means 65,536 steps.
+### Handshake rules
 
-### Timing
+1. Non-DATA commands (PARAM, WR_S, WR_A, FINAL, GO, READ): set CMD, DIN and SEL, flip TOGGLE,
+   then wait until ACK equals TOGGLE. After READ, `uo_out` holds the byte. PATH GO is
+   acknowledged at once; its sibling bytes follow as DATA.
+2. DATA is a burst into an 8-byte FIFO with no per-byte ACK. Hold each byte for at least 2 clock
+   cycles after its TOGGLE flip, and keep at most 8 bytes in flight: credit = bytes sent - bytes
+   consumed, where the consumed count (mod 256) is read on `uo_out`.
+3. Every non-DATA command waits inside the chip until the FIFO is empty, so a FINAL, GO or READ
+   right after a burst is safe.
 
-`DONE` rises `1 + 12 * COUNT` cycles after the cycle in which `START` was applied. `DOUT` then
-shows digest byte 0. Each further `RD` cycle presents the next byte; after 16 `RD` cycles (32
-with `WIDE`) and one more clock the digest is back in place, so a following CHAIN run continues
-from it.
+### Measured performance
 
-## How to test
+RTL simulation at a 50 MHz clock with the cocotb host of `test/test.py`, which drives the pins as
+fast as the protocol allows (3 clocks per DATA byte). Counted from the first DATA byte to the last
+READ byte; PARAM and seed/address writes are not included. A real host adds its own pin timing.
 
-Reset the design, then run one chain step with the reset configuration:
+| Job | Cycles | Time at 50 MHz |
+|---|---|---|
+| SHA3-256, empty message, 32-byte digest | 1,405 | 28.1 us |
+| SHA3-256, 300-byte message | 4,709 | 94.2 us |
+| SHA3-512, 300-byte message | 7,303 | 146.1 us |
+| SHAKE128, 8-byte message, 400-byte output | 5,711 | 114.2 us |
+| TurboSHAKE128, empty message, 32 bytes | 913 | 18.3 us |
+| TurboSHAKE256, 300-byte message, 32 bytes | 3,233 | 64.7 us |
+| Two MiniSHAKE128 chains, 40 steps each | 18,630 | 372.6 us |
+| TurboSHAKE256 chain, 100 steps | 50,610 | 1,012.2 us |
+| Two MiniSHAKE128 Merkle parents | 1,251 | 25.0 us |
+| Two MiniSHAKE128 authentication paths, height 8 | 8,542 | 170.8 us |
 
-1. Hold `CMD` = `WR_S` for 16 cycles while presenting the 16 seed bytes on `DIN`.
-2. Hold `CMD` = `WR_A` for 16 cycles with the 16 address bytes.
-3. Hold `CMD` = `WR_X` for 16 cycles with the 16 bytes of `x`.
-4. Apply `CMD` = `START` for one cycle, then `NOP`. `BUSY` goes high, and `DONE` rises 13 cycles
-   after the `START` cycle.
-5. Read `DOUT` for byte 0, then hold `CMD` = `RD` for 16 cycles to read the 16 digest bytes.
+### Implementation
 
-The result equals `MiniSHAKE128(x | 0^16 | seed | address, D = 0x1F)` truncated to 16 bytes.
+SKY130, 5x4 tiles, 78,924 cells after place and route (LibreLane 3.0.14). Setup and hold slack
+are positive at all nine corners (nom/min/max x tt/ss/ff) at 50 MHz: worst setup slack +0.43 ns
+(max_ss_100C_1v60), worst hold slack +0.107 ns. DRC, LVS and antenna checks are clean.
 
-To hash an arbitrary message of up to 67 bytes, select MERGE mode, write the message into the
-four fields, put the domain byte right after the last message byte, and set the tail so that
-block byte 67 has bit 7 set (0x80, or D xor 0x80 for a 67-byte message).
+### Verification summary
 
-`test/geb_driver.py` contains these sequences and seven self-checking scenarios against a Python
-reference model (`test/minishake_ref.py`): a single step, a three-step in-place chain, a merge
-with a 32-byte digest, a 20-byte and a 67-byte generic message, a second squeeze block, and a
-300-step chain. `cd test && make` runs them with cocotb and Icarus Verilog.
+- RTL: the 45 self-checking cases of `test/test.py` (above table plus message lengths around each
+  rate) match hashlib (FIPS 202), an RFC 9861 TurboSHAKE reference and a MiniSHAKE reference.
+- Gate level: the same 45 cases and 22 NIST ACVP vectors pass on the routed netlist; yosys proves
+  the routed netlist equivalent to the RTL (3,730 of 3,730 points).
+- NIST ACVP vectors, run against the RTL (Verilator) through the same pin protocol, all matching:
+
+| Family | Vectors |
+|---|---|
+| SHA3-224 / 256 / 384 / 512 (AFT) | 4,072 |
+| SHAKE128 / SHAKE256 (AFT, VOT) | 3,564 |
+| SHA-3 and SHAKE Monte Carlo | 600 checkpoints |
+| cSHAKE, KMAC, TupleHash, ParallelHash (SP 800-185) | 2,600 |
+| SP 800-185 Monte Carlo | 10 |
+| TurboSHAKE128 / 256 (RFC 9861) | 83 |
+| KangarooTwelve KT128 / KT256 (RFC 9861) | 60 |
+| SLH-DSA SHAKE key generation (FIPS 205, all six sets) | 60 |
+| SLH-DSA SHAKE signature verification | 252 |
 
 ### Limits
 
-- Single-block messages only: there is no multi-block absorb. `CONT` exposes the first 32 bytes
-  of each further squeeze block.
-- A 16-byte digest gives 64-bit collision resistance. It suits seeded, addressed chains and
-  honestly built trees; use the 32-byte read for plain hashing and commitments.
-- No protection against side-channel or fault attacks. Use keyed modes only where physical access
-  is excluded.
-- The reference model is validated against an independent software implementation of MiniSHAKE,
-  not yet against official test vectors.
+- No protection against side-channel or fault attacks.
+- MiniSHAKE (IACR ePrint 2026/2363) is not a NIST standard. Its reference model agrees with the
+  `turboshake` JavaScript package 1.0.4; no official MiniSHAKE test vectors exist yet.
+- DUAL mode is verified for CHAIN, MERGE and PATH; HASH is verified on the single state.
+
+## How to test
+
+After reset the chip computes TurboSHAKE256 with D = 0x1F:
+
+1. Issue FINAL (CMD = 5, flip TOGGLE, wait for ACK = TOGGLE). This hashes the empty message.
+2. Issue READ (CMD = 7) 32 times and collect `uo_out` after each ACK. The result is
+   `367a329dafea871c7802ec67f905ae13c57695dc2c6663c61035f59a18f8e7db`.
+
+SHA3-256 of "abc":
+
+1. Send PARAM bytes 0x06, 0x08, 0x00, 0x17, 0x88, 0x20, 0x01, 0x00 (D, MODE = HASH, FIRST = 0,
+   LAST = 23, RATE = 136, N = 32, COUNT = 1).
+2. Send DATA 0x61, 0x62, 0x63, then FINAL.
+3. Issue READ 32 times: `3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532`.
+
+`test/test.py` contains a complete host (`Host` class: handshake, DATA bursts with credit, PARAM,
+seed and address writes) and every job above; `cd test && make` runs it with cocotb and Icarus
+Verilog.
 
 ## External hardware
 
-None. Any controller that can drive 12 pins and read 10 pins in step with the clock works, for
-example the RP2040 on the Tiny Tapeout demo board.
+None. Any controller that drives 13 pins and reads 10 works, for example the RP2040 on the Tiny
+Tapeout demo board.
 
 ## Acknowledgments
 

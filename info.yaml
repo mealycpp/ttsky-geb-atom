@@ -34,23 +34,23 @@ pinout:
   ui[7]: "DIN[7] data byte in"
 
   # Outputs
-  uo[0]: "DOUT[0] state byte 0 (0 while BUSY)"
-  uo[1]: "DOUT[1] state byte 0 (0 while BUSY)"
-  uo[2]: "DOUT[2] state byte 0 (0 while BUSY)"
-  uo[3]: "DOUT[3] state byte 0 (0 while BUSY)"
-  uo[4]: "DOUT[4] state byte 0 (0 while BUSY)"
-  uo[5]: "DOUT[5] state byte 0 (0 while BUSY)"
-  uo[6]: "DOUT[6] state byte 0 (0 while BUSY)"
-  uo[7]: "DOUT[7] state byte 0 (0 while BUSY)"
+  uo[0]: "DOUT[0]: READ byte, else DATA consumed count"
+  uo[1]: "DOUT[1]: READ byte, else DATA consumed count"
+  uo[2]: "DOUT[2]: READ byte, else DATA consumed count"
+  uo[3]: "DOUT[3]: READ byte, else DATA consumed count"
+  uo[4]: "DOUT[4]: READ byte, else DATA consumed count"
+  uo[5]: "DOUT[5]: READ byte, else DATA consumed count"
+  uo[6]: "DOUT[6]: READ byte, else DATA consumed count"
+  uo[7]: "DOUT[7]: READ byte, else DATA consumed count"
 
   # Bidirectional pins
   uio[0]: "CMD[0] (in)"
   uio[1]: "CMD[1] (in)"
   uio[2]: "CMD[2] (in)"
-  uio[3]: "SEL (in): core select for WR_S/WR_A"
-  uio[4]: ""
+  uio[3]: "SEL (in): core for WR_S/WR_A, right child for PATH GO"
+  uio[4]: "TOGGLE (in): flip to issue a command"
   uio[5]: ""
-  uio[6]: "DONE (out)"
+  uio[6]: "ACK (out): TOGGLE level of the last accepted command"
   uio[7]: "BUSY (out)"
 
 # Do not change!

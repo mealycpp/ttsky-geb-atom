@@ -1,55 +1,49 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
 <p align="center"><img src="assets/rscl_seal.png" width="220" alt="Reconfigurable Space Computing Lab seal"></p>
 
-# GEB: a MiniSHAKE128 hash core for Tiny Tapeout
+# GEB-ATOM: a run-time splittable Keccak core for Tiny Tapeout
 
-GEB is a flip-flop-only hardware core for MiniSHAKE128, the extendable-output function built on
-the Keccak-p[800] permutation with 12 rounds (IACR ePrint 2026/2363). It is named after the
-Egyptian earth god whose laughter was said to shake the ground.
+GEB-ATOM is a slice-serial Keccak engine with an on-chip microsequencer. One 1600-bit state
+register runs either one Keccak-p[1600] state or, split per job, two independent Keccak-p[800]
+states. The same silicon computes SHA-3, SHAKE, TurboSHAKE and MiniSHAKE, and runs hash chains,
+Merkle merges and authentication-path climbs without host traffic between the steps. It is
+named after Geb, the Egyptian earth god whose laughter was said to shake the ground.
 
-Reconfigurable Space Computing Lab (RSCL), Cal Poly Pomona. Prof. Mohamed El-Hadedy, Director.
+Designed by Prof. Mohamed El-Hadedy, Director of the Reconfigurable Space Computing Lab (RSCL),
+Cal Poly Pomona.
 
-- [Datasheet: how it works, pins, protocol and timing](docs/info.md)
+- [Datasheet: how it works, pins, protocol, performance and verification](docs/info.md)
 
 ## At a glance
 
 | | |
 |---|---|
-| Function | MiniSHAKE128, single-block messages up to 67 bytes |
-| Fast paths | CHAIN (zero idle cycles between steps) and MERGE |
-| Latency | 12 cycles per permutation; `1 + 12 n` cycles for an `n`-step chain |
-| Storage | 1,147 flip-flops; no memories, no latches, no clock gating |
-| Logic depth | 3 LUT6 levels register to register (yosys flowmap) |
-| Area estimate | about 70,000 um^2 of SKY130 cells before layout, about 6.5 tiles at 60% utilization |
-| Tiles requested | 4x2 |
-| Target clock | 50 MHz |
-
-The area and depth figures come from synthesis estimates; the GitHub `gds` action produces the
-real numbers.
+| Permutations | Keccak-f[1600], Keccak-p[1600, 12], two Keccak-p[800, 12]; round range set per job |
+| Functions | SHA3-224/256/384/512, SHAKE128/256, TurboSHAKE128/256, MiniSHAKE128; SP 800-185, KangarooTwelve and SLH-DSA through the sponge |
+| Jobs | HASH (sponge of any length), CHAIN, MERGE, PATH, each optionally on two split states |
+| Host interface | TOGGLE/ACK handshake, asynchronous to the project clock; 8-byte DATA FIFO |
+| Storage | flip-flops only; no memories, no latches, no clock gating |
+| Implementation | SKY130, 5x4 tiles, 78,924 cells, 50 MHz with positive setup and hold slack at all nine corners |
 
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `src/project.v` | top level `tt_um_mealycpp_geb` (pin protocol, control) and the datapath `geb_core` |
-| `src/geb_round.v` | one combinational Keccak-p[800] round (generated) |
-| `test/minishake_ref.py` | Python reference model of MiniSHAKE |
-| `test/geb_driver.py` | pin-level driver and seven self-checking scenarios |
-| `test/test.py` | cocotb binding (`cd test && make`) |
-| `tools/gen_rtl.py` | regenerates `geb_round.v` and the round-constant equations from the reference |
-| `tools/check_no_memories.sh` | fails if synthesis would infer a memory, ROM, dynamic shift or latch |
-| `tools/cxxrtl/run.py` | runs the same scenarios on the RTL with yosys CXXRTL and g++, no Verilog simulator needed |
+| `src/project.v` | top level `tt_um_mealycpp_geb`: host handshake, DATA FIFO, microsequencer |
+| `src/engine.v` | the slice-serial splittable Keccak engine (`geb_engine`) |
+| `test/test.py` | cocotb host and the 45 self-checking cases (`cd test && make`) |
+| `test/refs/` | reference models: RFC 9861 TurboSHAKE and MiniSHAKE |
+| `test/test_eng.py` | engine-level permutation test against the references (`make -f Makefile.eng`) |
+| `test/sky130_dfxtp_rtl_model.v` | behavioral models of the two SKY130 cells instantiated in the RTL |
 
-## Verification status
+## Verification
 
-- `geb_round.v` matches the reference round on random states (yosys `eval`).
-- All seven scenarios pass on the RTL through a cycle-accurate CXXRTL model (`tools/cxxrtl/run.py`).
-- `tools/check_no_memories.sh` passes.
-- Not yet done: the cocotb run under Icarus Verilog, the gate-level run, lint, and place and
-  route. The GitHub actions cover these on the first push.
-- The reference model agrees with the `turboshake` JavaScript package (version 1.0.4) on 33
-  vectors. It has not been checked against test vectors from the specification itself.
+Every function is checked against independent references: hashlib (FIPS 202), RFC 9861 and the
+MiniSHAKE reference (ePrint 2026/2363). The 45 cocotb cases pass on the RTL and on the routed
+gate-level netlist, and yosys proves the netlist equivalent to the RTL. NIST ACVP vectors for
+SHA-3, SHAKE, SP 800-185, TurboSHAKE, KangarooTwelve and SLH-DSA (FIPS 205) match on the RTL; the
+datasheet lists the counts.
 
 ## Acknowledgments
 
